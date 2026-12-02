@@ -326,7 +326,12 @@ export class SamHost {
 		if (!isWireV1(obj)) return;
 		const msg = obj as UiToHost;
 		if (msg.type === "send" && typeof msg.text === "string" && msg.text.trim()) {
-			this.enqueuePrompt({ run_id: `u${++this.#seq}`, text: msg.text.trim(), source: "user" });
+			const trimmed = msg.text.trim();
+			if (trimmed.startsWith("/")) {
+				void this.#handleSlashCommand(trimmed);
+			} else {
+				this.enqueuePrompt({ run_id: `u${++this.#seq}`, text: trimmed, source: "user" });
+			}
 		} else if (msg.type === "stop") {
 			void this.#abortActive();
 		} else if (msg.type === "new_chat") {
@@ -416,6 +421,94 @@ export class SamHost {
 				error: err instanceof Error ? err.message : String(err),
 			});
 		}
+	}
+
+	async #handleSlashCommand(raw: string): Promise<void> {
+		const space = raw.indexOf(" ");
+		const cmd = (space === -1 ? raw : raw.slice(0, space)).toLowerCase();
+		const arg = (space === -1 ? "" : raw.slice(space + 1)).trim();
+		const reply = (text: string) => {
+			this.#messages.push({ id: `m${++this.#seq}`, role: "notice", text, ts: Date.now() });
+			this.#broadcastUi();
+		};
+
+		if (cmd === "/new" || cmd === "/clear") {
+			await this.#handleNewChat();
+			return;
+		}
+		if (cmd === "/help") {
+			reply("Commands: /model [provider/id] · /thinking <off|minimal|low|medium|high|xhigh> · /compact · /new · /tasks · /memory · /help");
+			return;
+		}
+		if (cmd === "/tasks") {
+			const list = this.#scheduler.list();
+			const lines = list.map(t => `#${t.id} ${t.title} (${t.when || t.on || "event"})${t.builtin ? " [built-in]" : ""}`);
+			reply(lines.length ? lines.join("\n") : "No scheduled tasks.");
+			return;
+		}
+		if (cmd === "/memory") {
+			try {
+				const txt = memoryGet(this.#cfg.configDir, "MEMORY.md", 1, 40).trim();
+				reply(txt || "MEMORY.md is empty.");
+			} catch (err) {
+				reply(`Memory error: ${err instanceof Error ? err.message : String(err)}`);
+			}
+			return;
+		}
+		if (cmd === "/model") {
+			if (!arg) {
+				let avail = "";
+				try {
+					const res = await this.#rpc.request({ type: "get_available_models" }, 10_000) as { models?: Array<{ provider?: string; id?: string }> } | undefined;
+					const ids = (res?.models || []).slice(0, 12).map(m => m.provider && m.id ? `${m.provider}/${m.id}` : String(m.id || "")).filter(Boolean);
+					if (ids.length) avail = `\nAvailable: ${ids.join(", ")}`;
+				} catch {}
+				reply(`Model: ${this.#cfg.model || "(default)"}${avail}`);
+				return;
+			}
+			const slash = arg.indexOf("/");
+			const provider = slash === -1 ? "" : arg.slice(0, slash);
+			const modelId = slash === -1 ? arg : arg.slice(slash + 1);
+			try {
+				if (provider && modelId) {
+					await this.#rpc.request({ type: "set_model", provider, modelId }, 15_000);
+				} else {
+					const res = await this.#rpc.request({ type: "get_available_models" }, 10_000) as { models?: Array<{ provider?: string; id?: string }> } | undefined;
+					const match = (res?.models || []).find(m => m.id === modelId);
+					if (!match?.provider || !match?.id) throw new Error(`Unknown model: ${arg} (use provider/modelId)`);
+					await this.#rpc.request({ type: "set_model", provider: match.provider, modelId: match.id }, 15_000);
+				}
+				this.#cfg.model = arg;
+				writeFileAtomic(join(this.#cfg.configDir, "config.json"), `${JSON.stringify({ model: this.#cfg.model }, null, 2)}\n`);
+				reply(`Switched model to ${this.#cfg.model}`);
+			} catch (err) {
+				reply(`Model switch failed: ${err instanceof Error ? err.message : String(err)}`);
+			}
+			return;
+		}
+		if (cmd === "/thinking") {
+			if (!arg) {
+				reply("Usage: /thinking <off|minimal|low|medium|high|xhigh>");
+				return;
+			}
+			try {
+				await this.#rpc.request({ type: "set_thinking_level", level: arg }, 10_000);
+				reply(`Thinking level set to ${arg}`);
+			} catch (err) {
+				reply(`Failed: ${err instanceof Error ? err.message : String(err)}`);
+			}
+			return;
+		}
+		if (cmd === "/compact") {
+			try {
+				await this.#rpc.request({ type: "compact", ...(arg ? { customInstructions: arg } : {}) }, 60_000);
+				reply("Compacted conversation.");
+			} catch (err) {
+				reply(`Compact failed: ${err instanceof Error ? err.message : String(err)}`);
+			}
+			return;
+		}
+		this.enqueuePrompt({ run_id: `u${++this.#seq}`, text: raw, source: "user" });
 	}
 
 	enqueuePrompt(item: QueuedPrompt): void {

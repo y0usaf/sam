@@ -217,6 +217,7 @@ local function make_composer(state)
 	end
 	local ed_props = {
 		key = "ed",
+		text = state.draft,
 		value = state.draft,
 		cursor = clamp(state.cursor, 0, #state.draft),
 		focused = true,
