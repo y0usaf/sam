@@ -1,0 +1,101 @@
+#!/usr/bin/env bun
+import { connect, type Socket } from "node:net";
+import { join } from "node:path";
+import { WIRE_VERSION, sanitizeWinKey } from "../src/protocol.ts";
+
+const rawKey = process.argv[2] || "main";
+const winKey = sanitizeWinKey(rawKey);
+const runtimeDir = process.env.SAM_RUNTIME_DIR || join(process.env.XDG_RUNTIME_DIR || "/tmp", "sam");
+const sockPath = join(runtimeDir, `win-${winKey}.sock`);
+
+let sock: Socket | null = null;
+let closing = false;
+let backoffMs = 100;
+const pendingOut: string[] = [];
+
+const emit = (obj: Record<string, unknown>) => {
+	try { process.stdout.write(`${JSON.stringify(obj)}\n`); } catch {}
+};
+
+const closeAll = () => {
+	closing = true;
+	if (sock) {
+		try { sock.destroy(); } catch {}
+		sock = null;
+	}
+	process.exit(0);
+};
+process.on("SIGTERM", closeAll);
+process.on("SIGINT", closeAll);
+
+function dial(): void {
+	if (closing) return;
+	const s = connect(sockPath);
+	let sBuf = "";
+	s.on("connect", () => {
+		sock = s;
+		backoffMs = 100;
+		s.write(`${JSON.stringify({ v: WIRE_VERSION, type: "hello", winKey })}\n`);
+		while (pendingOut.length > 0 && s.writable) {
+			s.write(`${pendingOut.shift()}\n`);
+		}
+	});
+	s.on("data", (chunk: Buffer) => {
+		sBuf += chunk.toString("utf8");
+		let nl = sBuf.indexOf("\n");
+		while (nl !== -1) {
+			const line = sBuf.slice(0, nl).replace(/\r$/, "");
+			sBuf = sBuf.slice(nl + 1);
+			if (line) process.stdout.write(`${line}\n`);
+			nl = sBuf.indexOf("\n");
+		}
+	});
+	const scheduleRetry = () => {
+		if (sock === s) sock = null;
+		if (closing) return;
+		emit({
+			v: WIRE_VERSION,
+			type: "snapshot",
+			connected: false,
+			busy: false,
+			model: "",
+			winKey,
+			messages: [],
+			streaming: "",
+			activeTools: [],
+		});
+		const wait = backoffMs;
+		backoffMs = Math.min(2000, backoffMs * 2);
+		setTimeout(dial, wait);
+	};
+	s.on("error", () => {});
+	s.on("close", scheduleRetry);
+}
+
+dial();
+
+const reader = Bun.stdin.stream().getReader();
+const dec = new TextDecoder();
+let inBuf = "";
+try {
+	while (true) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		inBuf += dec.decode(value, { stream: true });
+		let nl = inBuf.indexOf("\n");
+		while (nl !== -1) {
+			const line = inBuf.slice(0, nl).replace(/\r$/, "");
+			inBuf = inBuf.slice(nl + 1);
+			if (line) {
+				if (sock && sock.writable) sock.write(`${line}\n`);
+				else {
+					pendingOut.push(line);
+					if (pendingOut.length > 32) pendingOut.shift();
+				}
+			}
+			nl = inBuf.indexOf("\n");
+		}
+	}
+} finally {
+	closeAll();
+}
