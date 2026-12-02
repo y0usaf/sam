@@ -496,25 +496,17 @@ end
 local function toggle_sam(cx)
 	ensure_host(cx)
 	local existing = find_sam_pane(cx)
-	local focused = nil
-	pcall(function() focused = cx.session:focused() end)
 	if existing then
-		if focused and existing.pane == focused and not existing.parked then
-			cx.layout:park(existing.pane)
-			return
-		end
 		if existing.parked then
 			cx.layout:unpark(existing.pane, { focus = true })
-			pcall(function() cx.layout:float(existing.pane, focused, "tr", { focus = true, size = { 0.36, 0.78 } }) end)
 			return
 		end
 		cx.layout:focus(existing.pane)
 		return
 	end
-	local pane = cx:new_block("sam.chat", { win_key })
+	local pane = cx:new_block("sam.chat", { win_key }, "beside", { focus = true })
 	if type(pane) == "number" then
 		sam_pane_id = pane
-		pcall(function() cx.layout:float(pane, focused, "tr", { focus = true, size = { 0.36, 0.78 } }) end)
 		pcall(function() cx.layout:focus(pane) end)
 	else
 		cx:toast("Sam block is not ready yet")
