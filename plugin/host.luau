@@ -241,7 +241,6 @@ end
 
 tern.block.define("chat", {
 	mode = "inline",
-	chat = true,
 	font = "sans",
 	features = { "edit", "undo", "send" },
 
