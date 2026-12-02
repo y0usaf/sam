@@ -1,3 +1,8 @@
+local ok_css, css_src = pcall(tern.fs.read, tern.plugin.dir .. "/sam.css")
+if ok_css and type(css_src) == "string" and css_src ~= "" then
+	pcall(tern.css, "sam", css_src)
+end
+
 local SAM_HOST = tern.getenv("SAM_HOST_BIN") or (tern.plugin.dir .. "/bin/sam-host")
 if not tern.fs.exists(SAM_HOST) then
 	SAM_HOST = "sam-host"
@@ -14,6 +19,7 @@ end
 
 local win_key = "main"
 local host_proc = nil
+local start_host = nil
 local is_leader = false
 local is_busy = false
 local restarting = false
@@ -476,7 +482,19 @@ local function find_sam_pane(cx)
 	return nil
 end
 
+local function ensure_host(cx)
+	if not cx then return end
+	local ok_k, wk = pcall(function() return cx:window_key() end)
+	if ok_k and wk and wk ~= "" then
+		win_key = sanitize_key(wk)
+	end
+	if not host_proc and start_host then
+		start_host(cx)
+	end
+end
+
 local function toggle_sam(cx)
+	ensure_host(cx)
 	local existing = find_sam_pane(cx)
 	local focused = nil
 	pcall(function() focused = cx.session:focused() end)
@@ -548,7 +566,7 @@ local function fire_task(task, ev, cx)
 	})
 end
 
-local function start_host(cx)
+start_host = function(cx)
 	if host_proc then return end
 	local ok_k, wk = pcall(function() return cx:window_key() end)
 	win_key = sanitize_key(ok_k and wk or "")
@@ -695,6 +713,7 @@ tern.command({
 	title = "New Sam conversation",
 	icon = "sparkle",
 	run = function(cx)
+		ensure_host(cx)
 		send_host({ v = 1, type = "new_chat" })
 		if not find_sam_pane(cx) then toggle_sam(cx) end
 	end,
@@ -705,6 +724,7 @@ tern.command({
 	title = "New Sam block",
 	icon = "sparkle",
 	run = function(cx)
+		ensure_host(cx)
 		local pane = cx:new_block("sam.chat", { win_key }, "beside", { focus = true })
 		if type(pane) == "number" then
 			sam_pane_id = pane
